@@ -13,12 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package consulo.dotnet.mono.debugger;
 
 import consulo.annotation.UsedInPlugin;
-import consulo.application.AccessRule;
-import consulo.application.util.function.Processor;
+import consulo.annotation.access.RequiredReadAction;
+import consulo.application.ReadAction;
 import consulo.dotnet.debugger.DotNetDebugContext;
 import consulo.dotnet.debugger.impl.DotNetDebugProcessBase;
 import consulo.dotnet.debugger.impl.DotNetSuspendContext;
@@ -44,13 +43,13 @@ import consulo.util.lang.Comparing;
 import consulo.util.lang.StringUtil;
 import consulo.virtualFileSystem.VirtualFile;
 import consulo.virtualFileSystem.VirtualFileManager;
+import jakarta.annotation.Nonnull;
 import mono.debugger.*;
 import mono.debugger.connect.Connector;
 import mono.debugger.event.*;
 import mono.debugger.request.EventRequest;
 import mono.debugger.request.TypeLoadRequest;
 
-import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Map;
@@ -58,10 +57,11 @@ import java.util.Queue;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * @author VISTALL
- * @since 10.04.14
+ * @since 2014-04-10
  */
 public class MonoDebugThread extends Thread
 {
@@ -73,7 +73,7 @@ public class MonoDebugThread extends Thread
 	private final MonoDebugProcess myDebugProcess;
 	private final DebugConnectionInfo myDebugConnectionInfo;
 	private final DotNetBreakpointEngine myBreakpointEngine = new DotNetBreakpointEngine();
-	private final Queue<Processor<MonoVirtualMachineProxy>> myQueue = new ConcurrentLinkedQueue<Processor<MonoVirtualMachineProxy>>();
+	private final Queue<Predicate<MonoVirtualMachineProxy>> myQueue = new ConcurrentLinkedQueue<>();
 	private final EventDispatcher<MonoVirtualMachineListener> myEventDispatcher = EventDispatcher.create(MonoVirtualMachineListener.class);
 
 	private volatile MonoVirtualMachineProxy myVirtualMachine;
@@ -119,6 +119,7 @@ public class MonoDebugThread extends Thread
 	}
 
 	@Override
+	@RequiredReadAction
 	public void run()
 	{
 		VirtualMachine virtualMachine = null;
@@ -129,7 +130,6 @@ public class MonoDebugThread extends Thread
 			argumentMap.get(SocketListeningConnector.ARG_LOCALADDR).setValue(myDebugConnectionInfo.getHost());
 			argumentMap.get(SocketListeningConnector.ARG_PORT).setValue(String.valueOf(myDebugConnectionInfo.getPort()));
 			argumentMap.get("timeout").setValue("10000");
-
 
 			try
 			{
@@ -382,9 +382,8 @@ public class MonoDebugThread extends Thread
 			{
 				connectionStopped();
 			}
-			catch(DotNetNotSuspendedException e)
+			catch(DotNetNotSuspendedException ignore)
 			{
-				// dont interest
 			}
 			catch(Throwable e)
 			{
@@ -393,6 +392,7 @@ public class MonoDebugThread extends Thread
 		}
 	}
 
+	@RequiredReadAction
 	private void insertBreakpoints(final MonoVirtualMachineProxy virtualMachine, final TypeMirror typeMirror)
 	{
 		final DotNetDebugContext debugContext = myDebugProcess.createDebugContext(virtualMachine, null);
@@ -403,7 +403,8 @@ public class MonoDebugThread extends Thread
 			MonoBreakpointUtil.createExceptionRequest(getSession(), myVirtualMachine, exceptionBreakpoint, typeMirror);
 		}
 
-		DotNetTypeDeclaration[] typeDeclarations = AccessRule.read(() -> MonoDebugUtil.findTypesByQualifiedName(typeMirror, debugContext));
+		DotNetTypeDeclaration[] typeDeclarations =
+			ReadAction.compute(() -> MonoDebugUtil.findTypesByQualifiedName(typeMirror, debugContext));
 
 		if(typeDeclarations.length > 0)
 		{
@@ -428,10 +429,10 @@ public class MonoDebugThread extends Thread
 
 	private void processCommands(MonoVirtualMachineProxy virtualMachine)
 	{
-		Processor<MonoVirtualMachineProxy> processor;
+		Predicate<MonoVirtualMachineProxy> processor;
 		while((processor = myQueue.poll()) != null)
 		{
-			if(processor.process(virtualMachine))
+			if(processor.test(virtualMachine))
 			{
 				virtualMachine.resume();
 			}
@@ -453,7 +454,7 @@ public class MonoDebugThread extends Thread
 		vm.invoke(() -> processor.accept(vm));
 	}
 
-	public void addCommand(Processor<MonoVirtualMachineProxy> processor)
+	public void addCommand(Predicate<MonoVirtualMachineProxy> processor)
 	{
 		if(!isConnected())
 		{
